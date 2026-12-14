@@ -1,23 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:versionCode="4"
-    android:versionName="WebAA - Web Interface for Android Auto">
+    android:versionName="WebAA">
 
-
-    <uses-feature
-        android:name="android.hardware.screen.landscape"
-        android:required="false" />
-    <uses-feature
-        android:name="android.hardware.wifi"
-        android:required="false" />
-    <uses-feature
-        android:name="android.hardware.location.gps"
-        android:required="false" />
-    <uses-feature
-        android:name="android.hardware.bluetooth"
-        android:required="false" />
+    <uses-feature android:name="android.hardware.screen.landscape" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
 
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -34,39 +24,34 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-
     <uses-permission android:name="android.permission.ACTION_MANAGE_WRITE_SETTINGS" />
-    <uses-permission
-        android:name="android.permission.WRITE_SETTINGS"
-        tools:ignore="ProtectedPermissions" />
-
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- disable keyguard for mic activity -->
     <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
 
+    <queries>
+        <package android:name="com.google.android.projection.gearhead" />
+    </queries>
 
     <application
         android:hardwareAccelerated="true"
         android:icon="@drawable/ic_launcher"
-        android:label="WebAA - Web interface for AA"
+        android:label="WebAA"
         android:largeHeap="true">
+
         <activity
             android:name="it.cpeb.teslaa.MainActivity"
             android:exported="true"
             android:hardwareAccelerated="true"
-            android:label="WebAA - AA interface for Tesla"
+            android:label="WebAA"
             android:launchMode="singleInstance"
             android:theme="@style/MainActivityTheme">
-
-
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
@@ -100,12 +85,10 @@
             </intent-filter>
         </receiver>
 
-
         <service
             android:name="it.cpeb.teslaa.TransporterService"
             android:foregroundServiceType="dataSync"
             android:exported="false" />
-
 
         <service
             android:name="it.cpeb.teslaa.services.MyVpnService"
@@ -116,12 +99,14 @@
             </intent-filter>
         </service>
 
-        <service android:name="it.cpeb.teslaa.services.NewVpnService"
+        <service
+            android:name="it.cpeb.teslaa.services.NewVpnService"
             android:exported="true"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
-                <action android:name="android.net.VpnService"/>
+                <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+
     </application>
 </manifest>
