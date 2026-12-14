@@ -18,6 +18,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -316,6 +317,9 @@ public class TransporterService extends Service {
         startTether(getApplicationContext(), true);
         new Handler(Looper.getMainLooper()).postDelayed(DuckDnsUpdater::updateHotspotIpAsync, 1500);
 
+        // 1) 먼저 5288 서버 소켓을 열어둔 상태에서 AA 무선 프로젝션 시작 신호 전송
+        connect(null);
+
         Log.d(TAG, "Use HTTP Connectivity: " + sp.getBoolean("rootconnectivity", true));
         if (sp.getBoolean("rootconnectivity", true)) {
             rootConnectivityServer(true);
@@ -347,7 +351,6 @@ public class TransporterService extends Service {
             e.printStackTrace();
         }
 
-        Log.d(TAG, "Wifi info: " + wifiinfo);
         androidAutoWirelessIntent.setClassName(PACKAGE_NAME_ANDROID_AUTO_WIRELESS, CLASS_NAME_ANDROID_AUTO_WIRELESS);
         androidAutoWirelessIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         androidAutoWirelessIntent
@@ -356,7 +359,6 @@ public class TransporterService extends Service {
                 .putExtra("wifi_info", wifiinfo)
                 .putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
 
-        boolean wirelessActivityLaunched = false;
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 ActivityOptions options = ActivityOptions.makeBasic();
@@ -365,30 +367,38 @@ public class TransporterService extends Service {
             } else {
                 startActivity(androidAutoWirelessIntent);
             }
-            wirelessActivityLaunched = true;
         } catch (SecurityException se) {
-            Log.w(TAG, "WirelessStartupActivity blocked by OS (exported=false). Trying root shell / Head Unit Server fallback...", se);
+            Log.w(TAG, "Direct WirelessStartupActivity blocked, sending broadcast/shell triggers...", se);
             if (Shell.getShell().isRoot()) {
-                Shell.Result res = Shell.cmd(
+                Shell.cmd(
                         "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
                         " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
                 ).exec();
-                if (res.isSuccess()) {
-                    wirelessActivityLaunched = true;
-                }
+            } else {
+                // 비루팅 환경: Gearhead WirelessStartupReceiver 브로드캐스트로 로컬 5288 접속 유도
+                Intent broadcastIntent = new Intent("com.google.android.apps.auto.wireless.setup.receiver.action.START_WIRELESS_PROJECTION");
+                broadcastIntent.setComponent(new ComponentName(
+                        PACKAGE_NAME_ANDROID_AUTO_WIRELESS,
+                        "com.google.android.apps.auto.wireless.setup.receiver.WirelessStartupReceiver"
+                ));
+                broadcastIntent.putExtra(PARAM_HOST_ADDRESS_EXTRA_NAME, "127.0.0.1");
+                broadcastIntent.putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288);
+                broadcastIntent.putExtra("wifi_info", wifiinfo);
+                broadcastIntent.putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
+                sendBroadcast(broadcastIntent);
+
+                // 보조 브로드캐스트 (최신 Gearhead 빌드 대응)
+                Intent altBroadcast = new Intent("com.google.android.gearhead.wireless.START");
+                altBroadcast.setPackage(PACKAGE_NAME_ANDROID_AUTO_WIRELESS);
+                altBroadcast.putExtra(PARAM_HOST_ADDRESS_EXTRA_NAME, "127.0.0.1");
+                altBroadcast.putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288);
+                sendBroadcast(altBroadcast);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch AA WirelessStartupActivity", e);
             Toast.makeText(this, "AA Error [" + e.getClass().getSimpleName() + "]: " + e.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
             return START_NOT_STICKY;
-        }
-
-        if (wirelessActivityLaunched) {
-            connect(null);
-        } else {
-            Toast.makeText(this, "Connecting via AA Head Unit Server (127.0.0.1:5277)...", Toast.LENGTH_SHORT).show();
-            connectToHeadUnitServer("127.0.0.1", 5277);
         }
 
         return START_STICKY;
@@ -518,7 +528,7 @@ public class TransporterService extends Service {
                 try {
                     server = new ServerSocket(5288);
                     server.setReuseAddress(true);
-                    Log.d(TAG, "Waiting for AA connection");
+                    Log.d(TAG, "Waiting for AA connection on 5288");
                     transportSocket = server.accept();
                     Log.d(TAG, "AA Connected");
                     connected();
@@ -532,37 +542,6 @@ public class TransporterService extends Service {
                         jsonException.printStackTrace();
                     }
                     Messages.show(e.getMessage(), TransporterService.this);
-                }
-            }
-        }).start();
-    }
-
-    private void connectToHeadUnitServer(final String ip, final int port) {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                int retries = 15;
-                while (isRunning && retries > 0) {
-                    try {
-                        Socket sock = new Socket();
-                        sock.connect(new InetSocketAddress(ip, port), 1500);
-                        transportSocket = sock;
-                        Log.d(TAG, "Connected to AA Head Unit Server on " + ip + ":" + port);
-                        connected();
-                        return;
-                    } catch (IOException e) {
-                        retries--;
-                        try {
-                            Thread.sleep(1000);
-                        } catch (InterruptedException ie) {
-                            return;
-                        }
-                    }
-                }
-                if (isRunning) {
-                    new Handler(Looper.getMainLooper()).post(() ->
-                        Toast.makeText(TransporterService.this, "AA 헤드유닛 서버 연결 실패: Android Auto 설정에서 '헤드 유닛 서버 시작'을 먼저 켜주세요.", Toast.LENGTH_LONG).show()
-                    );
                 }
             }
         }).start();
