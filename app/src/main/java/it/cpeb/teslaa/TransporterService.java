@@ -11,6 +11,7 @@ import static it.cpeb.teslaa.helpers.Constants.startNight;
 import static it.cpeb.teslaa.tethering.MyTether.startTether;
 
 import android.annotation.SuppressLint;
+import android.app.ActivityOptions;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -26,6 +27,7 @@ import android.net.VpnService;
 import android.net.wifi.WifiInfo;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -93,7 +95,6 @@ public class TransporterService extends Service {
 
     static {
         Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
-        // Confirm that positioning this provider at the end works for your needs!
         Security.addProvider(new BouncyCastleProvider());
     }
 
@@ -140,19 +141,15 @@ public class TransporterService extends Service {
 
     private JavaHTTPServer webserver = null;
 
-    //public static AudioRecord recorder=null;
-
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
         Log.d(TAG, "Service binder called");
-
         return mBinder;
     }
 
     @Override
     public void onRebind(Intent intent) {
-
         Log.d(TAG, "Service re-binded!");
     }
 
@@ -167,15 +164,12 @@ public class TransporterService extends Service {
     public void onCreate() {
         super.onCreate();
 
-
         TAG = TAG + "_" + BuildConfig.VERSION_NAME;
         mNotificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         Log.d(TAG, "Service created!: ");
         EventBus.getDefault().register(TransporterService.this);
 
-
         createChannel("main_notification", "WebAA Service", "WebAA - Web Interface for Android Auto™");
-
 
         Intent exitIntent = new Intent(this, WifiReceiver.class);
         exitIntent.setAction(ACTION_EXIT);
@@ -183,32 +177,25 @@ public class TransporterService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
             pendingIntent = PendingIntent.getBroadcast(this, 0, exitIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         else
-            pendingIntent =
-                    PendingIntent.getBroadcast(this, 0, exitIntent, PendingIntent.FLAG_UPDATE_CURRENT);
+            pendingIntent = PendingIntent.getBroadcast(this, 0, exitIntent, PendingIntent.FLAG_UPDATE_CURRENT);
 
         mynotification = new NotificationCompat.Builder(this, "main_notification")
                 .setContentTitle("WebAA")
                 .setContentText("Web interface for Android Auto")
                 .setSmallIcon(R.drawable.ic_launcher_foreground)
-
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(false)
-
                 .addAction(
                         new NotificationCompat.Action.Builder(R.drawable.ic_exit,
                                 getString(R.string.exit),
                                 pendingIntent).build())
-
                 .build();
-
 
         startForeground(1, mynotification);
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
         int stored_width = sp.getInt("stored_width", 1180);
         int stored_height = sp.getInt("stored_height", 860);
         ScreenCalc.SetScreenCalc(stored_width, stored_height);
-
-
     }
 
     private void rootConnectivityServer(boolean turnOn) {
@@ -232,9 +219,6 @@ public class TransporterService extends Service {
         super.onStartCommand(intent, flags, startId);
         isRunning = true;
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
-        int hires = Integer.parseInt(sp.getString("resolution", "1"));
-       /* if (hires==2)
-            sp.edit().putString("resolution","1").commit();*/
 
         if (intent == null) {
             stopForeground(true);
@@ -250,7 +234,6 @@ public class TransporterService extends Service {
         if (isConnected)
             return START_STICKY;
 
-        // refresh cert if needed
         SynchronousQueue<Boolean> sslUpdateQueue = new SynchronousQueue<>();
         Context ctx = this;
         new Thread(new Runnable() {
@@ -309,9 +292,7 @@ public class TransporterService extends Service {
             rootConnectivityServer(true);
         }
 
-
         Network ns;
-
         Network fakeNetwork = null;
         try {
             fakeNetwork = Mockito.mock(Network.class, withSettings().useConstructor(99999));
@@ -337,7 +318,6 @@ public class TransporterService extends Service {
             e.printStackTrace();
         }
 
-
         Log.d(TAG, "Wifi info: " + wifiinfo);
         androidAutoWirelessIntent.setClassName(PACKAGE_NAME_ANDROID_AUTO_WIRELESS, CLASS_NAME_ANDROID_AUTO_WIRELESS);
         androidAutoWirelessIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -347,21 +327,23 @@ public class TransporterService extends Service {
                 .putExtra("wifi_info", wifiinfo)
                 .putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
         try {
-            startActivity(androidAutoWirelessIntent);
+            if (Build.VERSION.SDK_INT >= 34) {
+                ActivityOptions options = ActivityOptions.makeBasic();
+                options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                startActivity(androidAutoWirelessIntent, options.toBundle());
+            } else {
+                startActivity(androidAutoWirelessIntent);
+            }
         } catch (Exception e) {
-            Toast.makeText(this, getText(R.string.noaa), Toast.LENGTH_LONG).show();
+            Log.e(TAG, "Failed to launch AA WirelessStartupActivity", e);
+            Toast.makeText(this, "AA Error [" + e.getClass().getSimpleName() + "]: " + e.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
             return START_NOT_STICKY;
         }
         System.out.println("Start intent sent");
 
-
-        int car = Integer.parseInt(sp.getString("car_type", "0"));
-
-
         return START_STICKY;
     }
-
 
     public void updateNight(boolean night) {
         isnightset = night;
@@ -379,12 +361,10 @@ public class TransporterService extends Service {
                 mInterface = null;
             }
         } catch (Exception e) {
-
         }
         android.util.Log.d(TAG, android.util.Log.getStackTraceString(new Exception()));
         AAMessage aaMessage = new AAMessage(CONTROLCHANNEL, FLAG_ALL, ControlMessageType.MESSAGE_BYEBYE_REQUEST_VALUE, ByeByeRequest.newBuilder().setReason(ByeByeReason.USER_SELECTION));
         EventBus.getDefault().post(aaMessage);
-
 
         isRunning = false;
         isConnected = false;
@@ -408,7 +388,6 @@ public class TransporterService extends Service {
             startTether(this, false);
         if (rootConnectivityConnector != null)
             rootConnectivityConnector.stopService();
-
 
         Log.d(TAG, "On Destroyed has been called, cleaning up...");
 
@@ -437,14 +416,11 @@ public class TransporterService extends Service {
         stopForeground(true);
 
         super.onDestroy();
-
     }
-
 
     public void createChannel(String id, CharSequence name, String description) {
         int importance = NotificationManager.IMPORTANCE_LOW;
         NotificationChannel mChannel = new NotificationChannel(id, name, importance);
-        // Configure the notification channel.
         mChannel.setDescription(description);
         mChannel.setShowBadge(false);
         mChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
@@ -453,8 +429,6 @@ public class TransporterService extends Service {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onMessage(Exit exit) throws IOException {
-        //need to restart the service. should be enought to stop aa only and restart it but this is easier
-
         stopTether = false;
         Intent intent = new Intent(getApplicationContext(), TransporterService.class);
         PendingIntent pendingIntent = PendingIntent.getService(this, 1, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
@@ -474,8 +448,6 @@ public class TransporterService extends Service {
                     try {
                         byte[] aux = aaMessage.getFormated(ssl);
                         inoutstream.write(aux);
-
-
                     } catch (Exception e) {
                         Log.e(TAG, "" + e.getMessage(), e);
                         e.printStackTrace();
@@ -484,44 +456,32 @@ public class TransporterService extends Service {
             });
     }
 
-
     public class LocalBinder extends Binder {
         public TransporterService getService() {
             return TransporterService.this;
         }
     }
 
-
     private void connect(final String ip) {
         new Thread(new Runnable() {
             @Override
             public void run() {
-
                 try {
-
                     server = new ServerSocket(5288);
                     server.setReuseAddress(true);
-                    //transportSocket = new Socket(); //need to remove this, but currently transportSocket is checked if empty or not
                     Log.d(TAG, "Waiting for AA connection");
                     transportSocket = server.accept();
                     Log.d(TAG, "AA Connected");
-                    //transportSocket.connect(new InetSocketAddress(ip, 5277), 4000);
                     connected();
                 } catch (IOException e) {
                     e.printStackTrace();
-
-
                     try {
                         JSONObject obj = new JSONObject();
                         obj.put("type", "error");
                         obj.put("message", getString(R.string.cantconnect));
-//                        mediaStatusSocket.PushToBrowser(obj.toString());
-
                     } catch (JSONException jsonException) {
                         jsonException.printStackTrace();
                     }
-
-
                     Messages.show(e.getMessage(), TransporterService.this);
                 }
             }
@@ -529,7 +489,6 @@ public class TransporterService extends Service {
     }
 
     private void connected() throws IOException {
-
         transportSocket.setSoTimeout(10000);
         transportSocket.setTcpNoDelay(true);
         transportSocket.setKeepAlive(true);
@@ -556,13 +515,11 @@ public class TransporterService extends Service {
         }, 2000);
     }
 
-
     class pollThread implements Runnable {
         public void run() {
             Log.d(TAG, "Thread started");
             Looper.prepare();
             try {
-
                 SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
                 Log.d(TAG, "Send Car hello: ");
                 inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
@@ -572,8 +529,7 @@ public class TransporterService extends Service {
                 ssl = new NioSSL(engine, inoutstream, true);
                 messageProcessor = new MessageProcessor(getBaseContext());
                 Log.d(TAG, "Sending cleartext");
-                inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0}); // Auth Complete, must be sent in plaintext
-
+                inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
             } catch (Exception e) {
                 e.printStackTrace();
                 try {
@@ -593,23 +549,19 @@ public class TransporterService extends Service {
             }
             isConnected = true;
 
-
             sendPingToPhone();
             try {
                 while (isRunning) {
                     inmessage = new AAMessage(inoutstream.read(), ssl);
                     messageProcessor.process(inmessage);
                 }
-                byte[] cmd_buf = {0, 0x0f, 0x08, 1}; //ByeBye
+                byte[] cmd_buf = {0, 0x0f, 0x08, 1};
                 inoutstream.write(new AAMessage(CONTROLCHANNEL, FLAG_ALL, 0, cmd_buf).getFormated(ssl));
             } catch (Exception e) {
                 Log.e(TAG, "Error reading: " + e.getMessage(), e);
                 e.printStackTrace();
-
             } finally {
                 videoReady = false;
-                // EventBus.getDefault().post(new Exit(false));
-
                 Intent intent = new Intent(TransporterService.this, MicActivity.class);
                 intent.setFlags(FLAG_ACTIVITY_NEW_TASK);
                 intent.setAction("it.cpeb.teslaa.STOP");
@@ -617,23 +569,17 @@ public class TransporterService extends Service {
 
                 stopSelf();
                 stopForeground(true);
-
             }
         }
-
     }
-
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onMessage(String aaMessage) {
-
         switch (aaMessage) {
-
             case startNight:
                 day = getResources().getString(R.string.daynight);
                 updateNight(!day.equalsIgnoreCase("day"));
                 break;
-
         }
     }
 }
