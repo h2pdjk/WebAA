@@ -127,7 +127,6 @@ public class TransporterService extends Service {
     private boolean stopTether = true;
     private RootConnectivityConnector rootConnectivityConnector = null;
     private JavaHTTPServer webserver = null;
-    private boolean isHeadUnitServerMode = false;
 
     @Nullable
     @Override
@@ -294,14 +293,12 @@ public class TransporterService extends Service {
         }
 
         if (Shell.getShell().isRoot()) {
-            isHeadUnitServerMode = false;
             connect(null);
             Shell.cmd(
                     "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
                     " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
             ).exec();
         } else {
-            isHeadUnitServerMode = true;
             connectToHeadUnitServer("127.0.0.1", 5277);
         }
 
@@ -480,22 +477,13 @@ public class TransporterService extends Service {
             Looper.prepare();
             try {
                 SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
-                if (isHeadUnitServerMode) {
-                    byte[] carHello = inoutstream.read(5000);
-                    showToast("2/3: 5277 Car Hello 수신 (" + (carHello != null ? carHello.length : 0) + " bytes)");
-                    inoutstream.write(new byte[]{0, 3, 0, 8, 0, 2, 0, 1, 0, 1, 0, 0}, 500);
-                    engine.setNeedClientAuth(false);
-                    ssl = new NioSSL(engine, inoutstream, false);
-                } else {
-                    inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
-                    inoutstream.read(2000);
-                    ssl = new NioSSL(engine, inoutstream, true);
-                }
-
+                // 5277 Head Unit Server에서도 WebAA는 차량(Head Unit) = TLS Client(client = true) 역할
+                inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
+                byte[] phoneHello = inoutstream.read(2000);
+                showToast("2/3: Phone Hello 수신 (" + (phoneHello != null ? phoneHello.length : 0) + " bytes)");
+                ssl = new NioSSL(engine, inoutstream, true);
                 messageProcessor = new MessageProcessor(getBaseContext());
-                if (!isHeadUnitServerMode) {
-                    inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
-                }
+                inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
                 showToast("3/3: Android Auto TLS 핸드셰이크 완료!");
             } catch (Exception e) {
                 e.printStackTrace();
