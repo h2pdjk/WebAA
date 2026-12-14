@@ -27,7 +27,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -43,13 +42,16 @@ import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.security.Security;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
@@ -75,7 +77,6 @@ import it.cpeb.teslaa.proto.NightModeData;
 import it.cpeb.teslaa.proto.PingRequest;
 import it.cpeb.teslaa.proto.SensorBatch;
 import it.cpeb.teslaa.proto.SensorMessageId;
-import it.cpeb.teslaa.services.AAHeadUnitAutoStarter;
 import it.cpeb.teslaa.services.AudioSocket;
 import it.cpeb.teslaa.services.JavaHTTPServer;
 import it.cpeb.teslaa.services.MyVpnService;
@@ -93,6 +94,11 @@ public class TransporterService extends Service {
         Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME);
         Security.addProvider(new BouncyCastleProvider());
     }
+
+    private static final String CERT_REMOTE_URL =
+            "https://raw.githubusercontent.com/h2pdjk/WebAA/main/certs/aa_cert.p12";
+    private static final String GITHUB_READ_TOKEN = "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";
+    private static final long CERT_MAX_AGE_MS = 60L * 24 * 60 * 60 * 1000; // 60일
 
     public ParcelFileDescriptor mInterface;
     public static boolean isRunning = true;
@@ -167,10 +173,50 @@ public class TransporterService extends Service {
                         }
                     }
                 }
+                checkAndRefreshCertAsync(certFile);
             }
         } catch (Exception e) {
             Log.e(TAG, "Failed to extract aa_cert.p12", e);
         }
+    }
+
+    private void checkAndRefreshCertAsync(File certFile) {
+        long age = System.currentTimeMillis() - certFile.lastModified();
+        if (age < CERT_MAX_AGE_MS) {
+            return;
+        }
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(CERT_REMOTE_URL);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(8000);
+                conn.setRequestProperty("Authorization", "Bearer " + GITHUB_READ_TOKEN);
+                if (conn.getResponseCode() == HttpURLConnection.HTTP_OK) {
+                    try (InputStream in = conn.getInputStream();
+                         ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                        byte[] buf = new byte[4096];
+                        int len;
+                        while ((len = in.read(buf)) > 0) {
+                            baos.write(buf, 0, len);
+                        }
+                        byte[] data = baos.toByteArray();
+                        if (data.length > 500) {
+                            try (FileOutputStream fos = new FileOutputStream(certFile)) {
+                                fos.write(data);
+                            }
+                            certFile.setLastModified(System.currentTimeMillis());
+                            Log.i(TAG, "Auto-updated aa_cert.p12 from remote");
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Cert auto-refresh skipped: " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
     }
 
     @SuppressLint("MissingPermission")
@@ -426,7 +472,6 @@ public class TransporterService extends Service {
 
     private void connectToHeadUnitServer(final String ip, final int port) {
         new Thread(() -> {
-            boolean autoStartTriggered = false;
             int retries = 15;
             while (isRunning && retries > 0) {
                 try {
@@ -436,22 +481,6 @@ public class TransporterService extends Service {
                     connected();
                     return;
                 } catch (IOException e) {
-                    if (!autoStartTriggered) {
-                        autoStartTriggered = true;
-                        if (AAHeadUnitAutoStarter.isAccessibilityEnabled(TransporterService.this)) {
-                            showToast("Android Auto 헤드유닛 서버를 자동으로 시작합니다...");
-                            new Handler(Looper.getMainLooper()).post(() ->
-                                    AAHeadUnitAutoStarter.requestAutoStart(TransporterService.this)
-                            );
-                        } else {
-                            showToast("접근성 설정에서 'WebAA 헤드유닛 자동 시작'을 한 번만 켜주세요.");
-                            new Handler(Looper.getMainLooper()).post(() -> {
-                                Intent accIntent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-                                accIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(accIntent);
-                            });
-                        }
-                    }
                     retries--;
                     try {
                         Thread.sleep(1000);
@@ -461,7 +490,7 @@ public class TransporterService extends Service {
                 }
             }
             if (isRunning) {
-                showToast("AA 헤드유닛 서버 연결 실패: Android Auto 개발자 설정에서 '헤드 유닛 서버 시작'을 확인해 주세요.");
+                showToast("AA 헤드유닛 서버 연결 실패: 헤드유닛 서버가 켜져 있는지 확인해 주세요.");
             }
         }).start();
     }
