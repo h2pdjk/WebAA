@@ -27,6 +27,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
 
@@ -74,6 +75,7 @@ import it.cpeb.teslaa.proto.NightModeData;
 import it.cpeb.teslaa.proto.PingRequest;
 import it.cpeb.teslaa.proto.SensorBatch;
 import it.cpeb.teslaa.proto.SensorMessageId;
+import it.cpeb.teslaa.services.AAHeadUnitAutoStarter;
 import it.cpeb.teslaa.services.AudioSocket;
 import it.cpeb.teslaa.services.JavaHTTPServer;
 import it.cpeb.teslaa.services.MyVpnService;
@@ -424,16 +426,32 @@ public class TransporterService extends Service {
 
     private void connectToHeadUnitServer(final String ip, final int port) {
         new Thread(() -> {
+            boolean autoStartTriggered = false;
             int retries = 15;
             while (isRunning && retries > 0) {
                 try {
                     Socket sock = new Socket();
-                    sock.connect(new InetSocketAddress(ip, port), 1500);
+                    sock.connect(new InetSocketAddress(ip, port), 1000);
                     transportSocket = sock;
-                    showToast("1/3: 헤드유닛 서버(5277) 소켓 연결 성공!");
                     connected();
                     return;
                 } catch (IOException e) {
+                    if (!autoStartTriggered) {
+                        autoStartTriggered = true;
+                        if (AAHeadUnitAutoStarter.isAccessibilityEnabled(TransporterService.this)) {
+                            showToast("Android Auto 헤드유닛 서버를 자동으로 시작합니다...");
+                            new Handler(Looper.getMainLooper()).post(() ->
+                                    AAHeadUnitAutoStarter.requestAutoStart(TransporterService.this)
+                            );
+                        } else {
+                            showToast("접근성 설정에서 'WebAA 헤드유닛 자동 시작'을 한 번만 켜주세요.");
+                            new Handler(Looper.getMainLooper()).post(() -> {
+                                Intent accIntent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                                accIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(accIntent);
+                            });
+                        }
+                    }
                     retries--;
                     try {
                         Thread.sleep(1000);
@@ -443,7 +461,7 @@ public class TransporterService extends Service {
                 }
             }
             if (isRunning) {
-                showToast("AA 헤드유닛 서버 연결 실패: Android Auto 설정에서 '헤드 유닛 서버 시작'을 먼저 켜주세요.");
+                showToast("AA 헤드유닛 서버 연결 실패: Android Auto 개발자 설정에서 '헤드 유닛 서버 시작'을 확인해 주세요.");
             }
         }).start();
     }
@@ -477,14 +495,11 @@ public class TransporterService extends Service {
             Looper.prepare();
             try {
                 SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
-                // 5277 Head Unit Server에서도 WebAA는 차량(Head Unit) = TLS Client(client = true) 역할
                 inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
-                byte[] phoneHello = inoutstream.read(2000);
-                showToast("2/3: Phone Hello 수신 (" + (phoneHello != null ? phoneHello.length : 0) + " bytes)");
+                inoutstream.read(2000);
                 ssl = new NioSSL(engine, inoutstream, true);
                 messageProcessor = new MessageProcessor(getBaseContext());
                 inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
-                showToast("3/3: Android Auto TLS 핸드셰이크 완료!");
             } catch (Exception e) {
                 e.printStackTrace();
                 try {
