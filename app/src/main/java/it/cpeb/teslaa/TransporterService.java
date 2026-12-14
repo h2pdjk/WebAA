@@ -2,7 +2,6 @@ package it.cpeb.teslaa;
 
 import static android.content.Intent.FLAG_ACTIVITY_NEW_TASK;
 import static androidx.core.app.NotificationCompat.EXTRA_NOTIFICATION_ID;
-import static org.mockito.Mockito.withSettings;
 import static it.cpeb.teslaa.WifiReceiver.ACTION_EXIT;
 import static it.cpeb.teslaa.helpers.Constants.CONTROLCHANNEL;
 import static it.cpeb.teslaa.helpers.Constants.FLAG_ALL;
@@ -11,7 +10,6 @@ import static it.cpeb.teslaa.helpers.Constants.startNight;
 import static it.cpeb.teslaa.tethering.MyTether.startTether;
 
 import android.annotation.SuppressLint;
-import android.app.ActivityOptions;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -21,16 +19,12 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.ConnectivityManager;
-import android.net.Network;
 import android.net.VpnService;
-import android.net.wifi.WifiInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Log;
@@ -47,9 +41,6 @@ import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
-import org.json.JSONException;
-import org.json.JSONObject;
-import org.mockito.Mockito;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -109,9 +100,6 @@ public class TransporterService extends Service {
 
     private static final String PACKAGE_NAME_ANDROID_AUTO_WIRELESS = "com.google.android.projection.gearhead";
     private static final String CLASS_NAME_ANDROID_AUTO_WIRELESS = "com.google.android.apps.auto.wireless.setup.service.impl.WirelessStartupActivity";
-
-    private static final String PARAM_HOST_ADDRESS_EXTRA_NAME = "PARAM_HOST_ADDRESS";
-    private static final String PARAM_SERVICE_PORT_EXTRA_NAME = "PARAM_SERVICE_PORT";
 
     private static String TAG = "HU-TransportService";
     private static final int IPTOS_LOWDELAY = 0x10;
@@ -313,7 +301,6 @@ public class TransporterService extends Service {
                     " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
             ).exec();
         } else {
-            // 비루팅 기기: Head Unit Server(127.0.0.1:5277) 전용 모드
             isHeadUnitServerMode = true;
             connectToHeadUnitServer("127.0.0.1", 5277);
         }
@@ -494,19 +481,25 @@ public class TransporterService extends Service {
             try {
                 SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
                 if (isHeadUnitServerMode) {
-                    // Head Unit Server(5277)는 먼저 Phone Hello를 기다리지 않고 버전 교환 방향이 다름
-                    // 1) 버전 요청 수신 시도 후 응답 (또는 즉시 버전 응답 전송)
-                    inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 2000);
-                    byte[] resp = inoutstream.read(5000);
-                    showToast("2/3: AA 버전 패킷 수신 (" + (resp != null ? resp.length : 0) + " bytes)");
+                    // 1) Head Unit Server(5277)가 먼저 보내는 Car Hello(VERSION_REQUEST)를 수신
+                    byte[] carHello = inoutstream.read(5000);
+                    showToast("2/3: 5277 Car Hello 수신 (" + (carHello != null ? carHello.length : 0) + " bytes)");
+                    // 2) Phone Hello(VERSION_RESPONSE) 응답 전송
+                    inoutstream.write(new byte[]{0, 3, 0, 8, 0, 2, 0, 1, 0, 1, 0, 0}, 500);
+                    // 3) 5277 모드에서는 WebAA가 TLS Client 역할(isServer=false)로 동작
+                    engine.setUseClientMode(true);
+                    engine.setNeedClientAuth(false);
+                    ssl = new NioSSL(engine, inoutstream, false);
                 } else {
                     inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
                     inoutstream.read(2000);
+                    ssl = new NioSSL(engine, inoutstream, true);
                 }
 
-                ssl = new NioSSL(engine, inoutstream, true);
                 messageProcessor = new MessageProcessor(getBaseContext());
-                inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
+                if (!isHeadUnitServerMode) {
+                    inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
+                }
                 showToast("3/3: Android Auto TLS 핸드셰이크 완료!");
             } catch (Exception e) {
                 e.printStackTrace();
