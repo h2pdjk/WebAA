@@ -51,7 +51,10 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.mockito.Mockito;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -159,10 +162,35 @@ public class TransporterService extends Service {
         return true;
     }
 
+    private void ensureAaCertExtracted() {
+        try {
+            File extDir = getExternalFilesDir(null);
+            if (extDir != null) {
+                if (!extDir.exists()) extDir.mkdirs();
+                File certFile = new File(extDir, "aa_cert.p12");
+                if (!certFile.exists() || certFile.length() == 0) {
+                    try (InputStream is = getResources().openRawResource(R.raw.aa_cert);
+                         FileOutputStream fos = new FileOutputStream(certFile)) {
+                        byte[] buf = new byte[4096];
+                        int len;
+                        while ((len = is.read(buf)) > 0) {
+                            fos.write(buf, 0, len);
+                        }
+                    }
+                    Log.d(TAG, "Extracted aa_cert.p12 to " + certFile.getAbsolutePath());
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to extract aa_cert.p12", e);
+        }
+    }
+
     @SuppressLint("MissingPermission")
     @Override
     public void onCreate() {
         super.onCreate();
+
+        ensureAaCertExtracted();
 
         TAG = TAG + "_" + BuildConfig.VERSION_NAME;
         mNotificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
@@ -233,6 +261,8 @@ public class TransporterService extends Service {
         }
         if (isConnected)
             return START_STICKY;
+
+        ensureAaCertExtracted();
 
         SynchronousQueue<Boolean> sslUpdateQueue = new SynchronousQueue<>();
         Context ctx = this;
