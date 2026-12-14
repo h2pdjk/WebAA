@@ -27,7 +27,6 @@ import android.net.VpnService;
 import android.net.wifi.WifiInfo;
 import android.os.Binder;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -41,6 +40,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.preference.PreferenceManager;
 
+import com.topjohnwu.superuser.Shell;
 import com.topjohnwu.superuser.ipc.RootService;
 
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -285,7 +285,6 @@ public class TransporterService extends Service {
 
         startTether(getApplicationContext(), true);
         new Handler(Looper.getMainLooper()).postDelayed(DuckDnsUpdater::updateHotspotIpAsync, 1500);
-        connect(null);
 
         Log.d(TAG, "Use HTTP Connectivity: " + sp.getBoolean("rootconnectivity", true));
         if (sp.getBoolean("rootconnectivity", true)) {
@@ -326,6 +325,8 @@ public class TransporterService extends Service {
                 .putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288)
                 .putExtra("wifi_info", wifiinfo)
                 .putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
+
+        boolean wirelessActivityLaunched = false;
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 ActivityOptions options = ActivityOptions.makeBasic();
@@ -334,13 +335,31 @@ public class TransporterService extends Service {
             } else {
                 startActivity(androidAutoWirelessIntent);
             }
+            wirelessActivityLaunched = true;
+        } catch (SecurityException se) {
+            Log.w(TAG, "WirelessStartupActivity blocked by OS (exported=false). Trying root shell / Head Unit Server fallback...", se);
+            if (Shell.getShell().isRoot()) {
+                Shell.Result res = Shell.su(
+                        "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
+                        " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
+                ).exec();
+                if (res.isSuccess()) {
+                    wirelessActivityLaunched = true;
+                }
+            }
         } catch (Exception e) {
             Log.e(TAG, "Failed to launch AA WirelessStartupActivity", e);
             Toast.makeText(this, "AA Error [" + e.getClass().getSimpleName() + "]: " + e.getMessage(), Toast.LENGTH_LONG).show();
             stopSelf();
             return START_NOT_STICKY;
         }
-        System.out.println("Start intent sent");
+
+        if (wirelessActivityLaunched) {
+            connect(null);
+        } else {
+            Toast.makeText(this, "Connecting via AA Head Unit Server (127.0.0.1:5277)...", Toast.LENGTH_SHORT).show();
+            connectToHeadUnitServer("127.0.0.1", 5277);
+        }
 
         return START_STICKY;
     }
@@ -483,6 +502,37 @@ public class TransporterService extends Service {
                         jsonException.printStackTrace();
                     }
                     Messages.show(e.getMessage(), TransporterService.this);
+                }
+            }
+        }).start();
+    }
+
+    private void connectToHeadUnitServer(final String ip, final int port) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int retries = 15;
+                while (isRunning && retries > 0) {
+                    try {
+                        Socket sock = new Socket();
+                        sock.connect(new InetSocketAddress(ip, port), 1500);
+                        transportSocket = sock;
+                        Log.d(TAG, "Connected to AA Head Unit Server on " + ip + ":" + port);
+                        connected();
+                        return;
+                    } catch (IOException e) {
+                        retries--;
+                        try {
+                            Thread.sleep(1000);
+                        } catch (InterruptedException ie) {
+                            return;
+                        }
+                    }
+                }
+                if (isRunning) {
+                    new Handler(Looper.getMainLooper()).post(() ->
+                        Toast.makeText(TransporterService.this, "AA 헤드유닛 서버 연결 실패: Android Auto 설정에서 '헤드 유닛 서버 시작'을 먼저 켜주세요.", Toast.LENGTH_LONG).show()
+                    );
                 }
             }
         }).start();
