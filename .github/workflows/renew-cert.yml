@@ -1,0 +1,71 @@
+name: Auto Renew SSL Cert
+
+on:
+  schedule:
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  renew-cert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install certbot and curl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y certbot curl openssl
+
+      - name: Issue Let's Encrypt Cert via DuckDNS DNS-01
+        env:
+          DOMAIN: ${{ secrets.DUCKDNS_DOMAIN }}
+          TOKEN: ${{ secrets.DUCKDNS_TOKEN }}
+        run: |
+          cat << 'EOF' > auth.sh
+          #!/bin/bash
+          curl -s "https://www.duckdns.org/update?domains=${DOMAIN}&token=${TOKEN}&txt=${CERTBOT_VALIDATION}"
+          sleep 15
+          EOF
+
+          cat << 'EOF' > cleanup.sh
+          #!/bin/bash
+          curl -s "https://www.duckdns.org/update?domains=${DOMAIN}&token=${TOKEN}&txt=removed&clear=true"
+          EOF
+
+          chmod +x auth.sh cleanup.sh
+
+          sudo certbot certonly --manual \
+            --preferred-challenges dns \
+            --manual-auth-hook ./auth.sh \
+            --manual-cleanup-hook ./cleanup.sh \
+            --non-interactive \
+            --agree-tos \
+            --register-unsafely-without-email \
+            -d "${DOMAIN}.duckdns.org" \
+            --config-dir ./certbot-config \
+            --work-dir ./certbot-work \
+            --logs-dir ./certbot-logs
+
+      - name: Export PKCS12 to certs/aa_cert.p12
+        env:
+          DOMAIN: ${{ secrets.DUCKDNS_DOMAIN }}
+        run: |
+          mkdir -p certs
+          sudo openssl pkcs12 -export \
+            -out certs/aa_cert.p12 \
+            -inkey "./certbot-config/live/${DOMAIN}.duckdns.org/privkey.pem" \
+            -in "./certbot-config/live/${DOMAIN}.duckdns.org/fullchain.pem" \
+            -passout pass:tesaa
+          sudo chown $USER:$USER certs/aa_cert.p12
+
+      - name: Commit updated cert
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add certs/aa_cert.p12
+          git diff --staged --quiet || git commit -m "chore: auto-renew certs/aa_cert.p12"
+          git push
