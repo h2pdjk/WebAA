@@ -18,7 +18,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -102,7 +101,6 @@ public class TransporterService extends Service {
         Security.addProvider(new BouncyCastleProvider());
     }
 
-
     public ParcelFileDescriptor mInterface;
     public static boolean isRunning = true;
     public static boolean isConnected = false;
@@ -115,7 +113,6 @@ public class TransporterService extends Service {
     private static final String PARAM_HOST_ADDRESS_EXTRA_NAME = "PARAM_HOST_ADDRESS";
     private static final String PARAM_SERVICE_PORT_EXTRA_NAME = "PARAM_SERVICE_PORT";
 
-
     private static String TAG = "HU-TransportService";
     private static final int IPTOS_LOWDELAY = 0x10;
     public NotificationManager mNotificationManager;
@@ -125,7 +122,6 @@ public class TransporterService extends Service {
     public boolean isnightset = false;
     public PendingIntent pendingIntent;
     private final IBinder mBinder = new LocalBinder();
-    private NotificationCompat.Builder navnotification;
     private NioSSL ssl;
 
     private InOutStream inoutstream;
@@ -142,25 +138,28 @@ public class TransporterService extends Service {
     private ServerSocket server;
     private boolean stopTether = true;
     private RootConnectivityConnector rootConnectivityConnector = null;
-
     private JavaHTTPServer webserver = null;
+    private boolean isHeadUnitServerMode = false;
 
     @Nullable
     @Override
     public IBinder onBind(Intent intent) {
-        Log.d(TAG, "Service binder called");
         return mBinder;
     }
 
     @Override
     public void onRebind(Intent intent) {
-        Log.d(TAG, "Service re-binded!");
     }
 
     @Override
     public boolean onUnbind(Intent intent) {
-        Log.d(TAG, "Service unbided, no more clients");
         return true;
+    }
+
+    private void showToast(final String msg) {
+        new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show()
+        );
     }
 
     private void ensureAaCertExtracted() {
@@ -178,7 +177,6 @@ public class TransporterService extends Service {
                             fos.write(buf, 0, len);
                         }
                     }
-                    Log.d(TAG, "Extracted aa_cert.p12 to " + certFile.getAbsolutePath());
                 }
             }
         } catch (Exception e) {
@@ -190,12 +188,10 @@ public class TransporterService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-
         ensureAaCertExtracted();
 
         TAG = TAG + "_" + BuildConfig.VERSION_NAME;
         mNotificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        Log.d(TAG, "Service created!: ");
         EventBus.getDefault().register(TransporterService.this);
 
         createChannel("main_notification", "WebAA Service", "WebAA - Web Interface for Android Auto™");
@@ -243,19 +239,11 @@ public class TransporterService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        Log.d(TAG, "On Start Command");
-
         super.onStartCommand(intent, flags, startId);
         isRunning = true;
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
 
-        if (intent == null) {
-            stopForeground(true);
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
-        if (ACTION_EXIT.equals(intent.getAction())) {
+        if (intent == null || ACTION_EXIT.equals(intent.getAction())) {
             stopForeground(true);
             stopSelf();
             return START_NOT_STICKY;
@@ -267,19 +255,16 @@ public class TransporterService extends Service {
 
         SynchronousQueue<Boolean> sslUpdateQueue = new SynchronousQueue<>();
         Context ctx = this;
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
+        new Thread(() -> {
+            try {
+                CertManager.updateServerSslCert(ctx);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            } finally {
                 try {
-                    CertManager.updateServerSslCert(ctx);
-                } catch (IOException e) {
+                    sslUpdateQueue.put(true);
+                } catch (InterruptedException e) {
                     throw new RuntimeException(e);
-                } finally {
-                    try {
-                        sslUpdateQueue.put(true);
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
-                    }
                 }
             }
         }).start();
@@ -287,13 +272,12 @@ public class TransporterService extends Service {
         try {
             sslUpdateQueue.poll(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
-            Log.e(TAG, "failed to updated SSL cert within 5 seconds");
+            Log.e(TAG, "failed to update SSL cert within 5 seconds");
         }
 
         Random r = new Random();
         websockport = r.nextInt(9998 - 8081) + 8081;
 
-        Log.d(TAG, "Use VPN: " + sp.getBoolean("usevpn", false));
         if (sp.getBoolean("usevpn", false)) {
             VpnService.prepare(getApplicationContext());
             Intent intent1 = new Intent(this, MyVpnService.class);
@@ -317,88 +301,21 @@ public class TransporterService extends Service {
         startTether(getApplicationContext(), true);
         new Handler(Looper.getMainLooper()).postDelayed(DuckDnsUpdater::updateHotspotIpAsync, 1500);
 
-        // 1) 먼저 5288 서버 소켓을 열어둔 상태에서 AA 무선 프로젝션 시작 신호 전송
-        connect(null);
-
-        Log.d(TAG, "Use HTTP Connectivity: " + sp.getBoolean("rootconnectivity", true));
         if (sp.getBoolean("rootconnectivity", true)) {
             rootConnectivityServer(true);
         }
 
-        Network ns;
-        Network fakeNetwork = null;
-        try {
-            fakeNetwork = Mockito.mock(Network.class, withSettings().useConstructor(99999));
-        } catch (Exception e) {
-        }
-        if (fakeNetwork != null) {
-            Parcel p = Parcel.obtain();
-            fakeNetwork.writeToParcel(p, 0);
-            p.setDataPosition(0);
-            ns = Network.CREATOR.createFromParcel(p);
+        if (Shell.getShell().isRoot()) {
+            isHeadUnitServerMode = false;
+            connect(null);
+            Shell.cmd(
+                    "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
+                    " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
+            ).exec();
         } else {
-            ConnectivityManager connectivity = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            ns = connectivity.getActiveNetwork();
-        }
-
-        Intent androidAutoWirelessIntent = new Intent();
-        WifiInfo wifiinfo = null;
-
-        try {
-            Class<?> cl = Class.forName("android.net.wifi.WifiInfo");
-            wifiinfo = (WifiInfo) cl.newInstance();
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-
-        androidAutoWirelessIntent.setClassName(PACKAGE_NAME_ANDROID_AUTO_WIRELESS, CLASS_NAME_ANDROID_AUTO_WIRELESS);
-        androidAutoWirelessIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        androidAutoWirelessIntent
-                .putExtra(PARAM_HOST_ADDRESS_EXTRA_NAME, "127.0.0.1")
-                .putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288)
-                .putExtra("wifi_info", wifiinfo)
-                .putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
-
-        try {
-            if (Build.VERSION.SDK_INT >= 34) {
-                ActivityOptions options = ActivityOptions.makeBasic();
-                options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
-                startActivity(androidAutoWirelessIntent, options.toBundle());
-            } else {
-                startActivity(androidAutoWirelessIntent);
-            }
-        } catch (SecurityException se) {
-            Log.w(TAG, "Direct WirelessStartupActivity blocked, sending broadcast/shell triggers...", se);
-            if (Shell.getShell().isRoot()) {
-                Shell.cmd(
-                        "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
-                        " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
-                ).exec();
-            } else {
-                // 비루팅 환경: Gearhead WirelessStartupReceiver 브로드캐스트로 로컬 5288 접속 유도
-                Intent broadcastIntent = new Intent("com.google.android.apps.auto.wireless.setup.receiver.action.START_WIRELESS_PROJECTION");
-                broadcastIntent.setComponent(new ComponentName(
-                        PACKAGE_NAME_ANDROID_AUTO_WIRELESS,
-                        "com.google.android.apps.auto.wireless.setup.receiver.WirelessStartupReceiver"
-                ));
-                broadcastIntent.putExtra(PARAM_HOST_ADDRESS_EXTRA_NAME, "127.0.0.1");
-                broadcastIntent.putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288);
-                broadcastIntent.putExtra("wifi_info", wifiinfo);
-                broadcastIntent.putExtra("PARAM_SERVICE_WIFI_NETWORK", ns);
-                sendBroadcast(broadcastIntent);
-
-                // 보조 브로드캐스트 (최신 Gearhead 빌드 대응)
-                Intent altBroadcast = new Intent("com.google.android.gearhead.wireless.START");
-                altBroadcast.setPackage(PACKAGE_NAME_ANDROID_AUTO_WIRELESS);
-                altBroadcast.putExtra(PARAM_HOST_ADDRESS_EXTRA_NAME, "127.0.0.1");
-                altBroadcast.putExtra(PARAM_SERVICE_PORT_EXTRA_NAME, 5288);
-                sendBroadcast(altBroadcast);
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to launch AA WirelessStartupActivity", e);
-            Toast.makeText(this, "AA Error [" + e.getClass().getSimpleName() + "]: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            stopSelf();
-            return START_NOT_STICKY;
+            // 비루팅 기기: Head Unit Server(127.0.0.1:5277) 전용 모드
+            isHeadUnitServerMode = true;
+            connectToHeadUnitServer("127.0.0.1", 5277);
         }
 
         return START_STICKY;
@@ -421,7 +338,6 @@ public class TransporterService extends Service {
             }
         } catch (Exception e) {
         }
-        android.util.Log.d(TAG, android.util.Log.getStackTraceString(new Exception()));
         AAMessage aaMessage = new AAMessage(CONTROLCHANNEL, FLAG_ALL, ControlMessageType.MESSAGE_BYEBYE_REQUEST_VALUE, ByeByeRequest.newBuilder().setReason(ByeByeReason.USER_SELECTION));
         EventBus.getDefault().post(aaMessage);
 
@@ -433,13 +349,11 @@ public class TransporterService extends Service {
             mediaSocket.stop();
             notificationSocket.stop();
         } catch (Exception e) {
-            e.printStackTrace();
         }
 
         try {
             webserver.stop();
         } catch (Exception e) {
-            e.printStackTrace();
         }
 
         EventBus.getDefault().unregister(this);
@@ -447,8 +361,6 @@ public class TransporterService extends Service {
             startTether(this, false);
         if (rootConnectivityConnector != null)
             rootConnectivityConnector.stopService();
-
-        Log.d(TAG, "On Destroyed has been called, cleaning up...");
 
         try {
             AudioPlayer.destroyAll();
@@ -458,22 +370,18 @@ public class TransporterService extends Service {
         try {
             transportSocket.close();
         } catch (Exception e) {
-            e.printStackTrace();
         }
         try {
             server.close();
         } catch (Exception e) {
-            e.printStackTrace();
         }
         try {
             pollthread.interrupt();
         } catch (Exception e) {
-            e.printStackTrace();
         }
 
         ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancelAll();
         stopForeground(true);
-
         super.onDestroy();
     }
 
@@ -501,16 +409,12 @@ public class TransporterService extends Service {
     @Subscribe(threadMode = ThreadMode.POSTING)
     public void onMessage(final AAMessage aaMessage) {
         if (isConnected)
-            outThread.execute(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        byte[] aux = aaMessage.getFormated(ssl);
-                        inoutstream.write(aux);
-                    } catch (Exception e) {
-                        Log.e(TAG, "" + e.getMessage(), e);
-                        e.printStackTrace();
-                    }
+            outThread.execute(() -> {
+                try {
+                    byte[] aux = aaMessage.getFormated(ssl);
+                    inoutstream.write(aux);
+                } catch (Exception e) {
+                    Log.e(TAG, "" + e.getMessage(), e);
                 }
             });
     }
@@ -522,27 +426,40 @@ public class TransporterService extends Service {
     }
 
     private void connect(final String ip) {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
+        new Thread(() -> {
+            try {
+                server = new ServerSocket(5288);
+                server.setReuseAddress(true);
+                transportSocket = server.accept();
+                connected();
+            } catch (IOException e) {
+                Messages.show(e.getMessage(), TransporterService.this);
+            }
+        }).start();
+    }
+
+    private void connectToHeadUnitServer(final String ip, final int port) {
+        new Thread(() -> {
+            int retries = 15;
+            while (isRunning && retries > 0) {
                 try {
-                    server = new ServerSocket(5288);
-                    server.setReuseAddress(true);
-                    Log.d(TAG, "Waiting for AA connection on 5288");
-                    transportSocket = server.accept();
-                    Log.d(TAG, "AA Connected");
+                    Socket sock = new Socket();
+                    sock.connect(new InetSocketAddress(ip, port), 1500);
+                    transportSocket = sock;
+                    showToast("1/3: 헤드유닛 서버(5277) 소켓 연결 성공!");
                     connected();
+                    return;
                 } catch (IOException e) {
-                    e.printStackTrace();
+                    retries--;
                     try {
-                        JSONObject obj = new JSONObject();
-                        obj.put("type", "error");
-                        obj.put("message", getString(R.string.cantconnect));
-                    } catch (JSONException jsonException) {
-                        jsonException.printStackTrace();
+                        Thread.sleep(1000);
+                    } catch (InterruptedException ie) {
+                        return;
                     }
-                    Messages.show(e.getMessage(), TransporterService.this);
                 }
+            }
+            if (isRunning) {
+                showToast("AA 헤드유닛 서버 연결 실패: Android Auto 설정에서 '헤드 유닛 서버 시작'을 먼저 켜주세요.");
             }
         }).start();
     }
@@ -564,46 +481,40 @@ public class TransporterService extends Service {
         ping.setTimestamp(System.currentTimeMillis());
         EventBus.getDefault().post(new AAMessage(CONTROLCHANNEL, FLAG_ALL, ControlMessageType.MESSAGE_PING_REQUEST_VALUE, ping));
         final Handler handler = new Handler(getMainLooper());
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (isRunning) {
-                    sendPingToPhone();
-                }
+        handler.postDelayed(() -> {
+            if (isRunning) {
+                sendPingToPhone();
             }
         }, 2000);
     }
 
     class pollThread implements Runnable {
         public void run() {
-            Log.d(TAG, "Thread started");
             Looper.prepare();
             try {
                 SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
-                Log.d(TAG, "Send Car hello: ");
-                inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
-                Log.d(TAG, "Read phone hello: ");
-                inoutstream.read(2000);
-                Log.d(TAG, "Phone hello: ");
+                if (isHeadUnitServerMode) {
+                    // Head Unit Server(5277)는 먼저 Phone Hello를 기다리지 않고 버전 교환 방향이 다름
+                    // 1) 버전 요청 수신 시도 후 응답 (또는 즉시 버전 응답 전송)
+                    inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 2000);
+                    byte[] resp = inoutstream.read(5000);
+                    showToast("2/3: AA 버전 패킷 수신 (" + (resp != null ? resp.length : 0) + " bytes)");
+                } else {
+                    inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
+                    inoutstream.read(2000);
+                }
+
                 ssl = new NioSSL(engine, inoutstream, true);
                 messageProcessor = new MessageProcessor(getBaseContext());
-                Log.d(TAG, "Sending cleartext");
                 inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
+                showToast("3/3: Android Auto TLS 핸드셰이크 완료!");
             } catch (Exception e) {
                 e.printStackTrace();
                 try {
                     transportSocket.close();
-                } catch (IOException e1) {
-                    e1.printStackTrace();
-                } catch (NullPointerException e1) {
-                    e1.printStackTrace();
-                    Toast.makeText(TransporterService.this, "Error initiating connection, if you are using USB connection, try to un-plug and replug your phone.", Toast.LENGTH_LONG).show();
+                } catch (IOException ignored) {
                 }
-                if (e.getMessage() == null)
-                    Toast.makeText(TransporterService.this, "Unknown error. If you are trying to connect over Wifi, probably the server is stuck.\nTry force closing Google Play Services on the phone.", Toast.LENGTH_LONG).show();
-                else
-                    Toast.makeText(TransporterService.this, e.getMessage(), Toast.LENGTH_LONG).show();
-
+                showToast("AA 핸드셰이크 실패 [" + e.getClass().getSimpleName() + "]: " + e.getMessage());
                 return;
             }
             isConnected = true;
@@ -618,7 +529,6 @@ public class TransporterService extends Service {
                 inoutstream.write(new AAMessage(CONTROLCHANNEL, FLAG_ALL, 0, cmd_buf).getFormated(ssl));
             } catch (Exception e) {
                 Log.e(TAG, "Error reading: " + e.getMessage(), e);
-                e.printStackTrace();
             } finally {
                 videoReady = false;
                 Intent intent = new Intent(TransporterService.this, MicActivity.class);
@@ -634,11 +544,9 @@ public class TransporterService extends Service {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onMessage(String aaMessage) {
-        switch (aaMessage) {
-            case startNight:
-                day = getResources().getString(R.string.daynight);
-                updateNight(!day.equalsIgnoreCase("day"));
-                break;
+        if (startNight.equals(aaMessage)) {
+            day = getResources().getString(R.string.daynight);
+            updateNight(!day.equalsIgnoreCase("day"));
         }
     }
 }
