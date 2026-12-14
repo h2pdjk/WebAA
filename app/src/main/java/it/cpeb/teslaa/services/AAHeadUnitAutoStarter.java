@@ -20,32 +20,55 @@ public class AAHeadUnitAutoStarter extends AccessibilityService {
     public static volatile boolean isAutoStartRequested = false;
     private static long requestTimestamp = 0L;
     private boolean menuClicked = false;
+    private static AAHeadUnitAutoStarter instance = null;
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+        Log.i(TAG, "Accessibility service connected");
+    }
 
     public static void requestAutoStart(Context context) {
         isAutoStartRequested = true;
         requestTimestamp = System.currentTimeMillis();
 
-        Intent intent = new Intent();
-        intent.setComponent(new ComponentName(
+        // 접근성 서비스 인스턴스가 살아있으면 해당 컨텍스트(BAL 예외 적용)를 우선 사용
+        Context launcherCtx = (instance != null) ? instance : context;
+
+        Intent[] intents = new Intent[] {
+            new Intent("com.google.android.apps.auto.components.settings.ACTION_SETTINGS")
+                .setPackage("com.google.android.projection.gearhead"),
+            new Intent("android.settings.ANDROID_AUTO_SETTINGS"),
+            new Intent().setComponent(new ComponentName(
                 "com.google.android.projection.gearhead",
                 "com.google.android.gearhead.companion.settings.DefaultSettingsActivity"
-        ));
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        try {
-            context.startActivity(intent);
-        } catch (Exception e) {
+            )),
+            new Intent().setComponent(new ComponentName(
+                "com.google.android.projection.gearhead",
+                "com.google.android.apps.auto.components.settings.SettingsActivity"
+            )),
+            launcherCtx.getPackageManager().getLaunchIntentForPackage("com.google.android.projection.gearhead")
+        };
+
+        for (Intent intent : intents) {
+            if (intent == null) continue;
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             try {
-                Intent fallback = new Intent("com.google.android.apps.auto.components.settings.ACTION_SETTINGS");
-                fallback.setPackage("com.google.android.projection.gearhead");
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                context.startActivity(fallback);
-            } catch (Exception ex) {
-                Log.e(TAG, "Failed to open Android Auto settings", ex);
+                launcherCtx.startActivity(intent);
+                Log.i(TAG, "Launched AA settings with: " + intent);
+                return;
+            } catch (Exception e) {
+                Log.w(TAG, "Failed intent: " + intent + " -> " + e.getMessage());
             }
         }
+        Log.e(TAG, "All attempts to open Android Auto settings failed");
     }
 
     public static boolean isAccessibilityEnabled(Context context) {
+        if (instance != null) return true;
         String expected = new ComponentName(context, AAHeadUnitAutoStarter.class).flattenToString();
         String enabledServices = Settings.Secure.getString(
                 context.getContentResolver(),
@@ -168,5 +191,11 @@ public class AAHeadUnitAutoStarter extends AccessibilityService {
     @Override
     public void onInterrupt() {
         resetState();
+    }
+
+    @Override
+    public void onDestroy() {
+        instance = null;
+        super.onDestroy();
     }
 }
