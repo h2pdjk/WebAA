@@ -33,4 +33,5 @@
     <string name="useBT">Play audio over BT</string>
     <string name="useBT_desc">When option is turned off, the app will play the audio using the browser. This can produce higher quality audio, but requires more WiFi bandwith.</string>
     <string name="set_state_tasker">Set State</string>
+    <string name="accessibility_service_desc">Android Auto 헤드 유닛 서버를 자동으로 시작합니다.</string>
 </resources>
