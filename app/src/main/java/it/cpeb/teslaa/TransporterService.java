@@ -64,6 +64,7 @@ import javax.net.ssl.SSLEngine;
 
 import it.cpeb.teslaa.activities.MicActivity;
 import it.cpeb.teslaa.helpers.AAMessage;
+import it.cpeb.teslaa.helpers.DuckDnsUpdater;
 import it.cpeb.teslaa.helpers.MessageProcessor;
 import it.cpeb.teslaa.helpers.Messages;
 import it.cpeb.teslaa.helpers.audio.AudioPlayer;
@@ -278,8 +279,8 @@ public class TransporterService extends Service {
         Random r = new Random();
         websockport = r.nextInt(9998 - 8081) + 8081;
 
-        Log.d(TAG, "Use VPN: " + sp.getBoolean("usevpn", true));
-        if (sp.getBoolean("usevpn", true)) {
+        Log.d(TAG, "Use VPN: " + sp.getBoolean("usevpn", false));
+        if (sp.getBoolean("usevpn", false)) {
             VpnService.prepare(getApplicationContext());
             Intent intent1 = new Intent(this, MyVpnService.class);
             intent1.putExtra("fd", mInterface);
@@ -300,6 +301,7 @@ public class TransporterService extends Service {
         notificationSocket.start();
 
         startTether(getApplicationContext(), true);
+        new Handler(Looper.getMainLooper()).postDelayed(DuckDnsUpdater::updateHotspotIpAsync, 1500);
         connect(null);
 
         Log.d(TAG, "Use HTTP Connectivity: " + sp.getBoolean("rootconnectivity", true));
