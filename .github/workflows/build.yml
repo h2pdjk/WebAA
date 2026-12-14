@@ -18,6 +18,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Setup Gradle with Cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
       - name: Generate or Reuse SSL Cert for DuckDNS
         run: |
           if [ -f "app/src/main/res/raw/server.p12" ]; then
@@ -44,7 +49,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --max-workers=2 --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
