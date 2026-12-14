@@ -18,28 +18,32 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate Let's Encrypt SSL Cert for DuckDNS
+      - name: Generate or Reuse SSL Cert for DuckDNS
         run: |
-          sudo apt-get update && sudo apt-get install -y certbot openssl curl
-          mkdir -p /tmp/certbot-hooks
-          cat << 'EOF' > /tmp/certbot-hooks/auth.sh
-          #!/bin/bash
-          RESPONSE=$(curl -s "https://www.duckdns.org/update?domains=jkandauto&token=d95ec943-f8cb-457e-b55a-2f0ecbaf1258&txt=${CERTBOT_VALIDATION}")
-          echo "DuckDNS TXT update response: $RESPONSE"
-          sleep 30
-          EOF
-          chmod +x /tmp/certbot-hooks/auth.sh
-          sudo certbot certonly --manual --preferred-challenges dns \
-            --manual-auth-hook /tmp/certbot-hooks/auth.sh \
-            --non-interactive --agree-tos --register-unsafely-without-email \
-            -d "jkandauto.duckdns.org"
-          mkdir -p app/src/main/res/raw
-          sudo openssl pkcs12 -export \
-            -in "/etc/letsencrypt/live/jkandauto.duckdns.org/fullchain.pem" \
-            -inkey "/etc/letsencrypt/live/jkandauto.duckdns.org/privkey.pem" \
-            -out app/src/main/res/raw/server.p12 \
-            -passout pass:aa
-          sudo chmod 644 app/src/main/res/raw/server.p12
+          if [ -f "app/src/main/res/raw/server.p12" ]; then
+            echo "Existing server.p12 found in repository. Skipping Let's Encrypt issuance to avoid rate limit."
+          else
+            sudo apt-get update && sudo apt-get install -y certbot openssl curl
+            mkdir -p /tmp/certbot-hooks
+            cat << 'EOF' > /tmp/certbot-hooks/auth.sh
+            #!/bin/bash
+            RESPONSE=$(curl -s "https://www.duckdns.org/update?domains=jkandauto&token=d95ec943-f8cb-457e-b55a-2f0ecbaf1258&txt=${CERTBOT_VALIDATION}")
+            echo "DuckDNS TXT update response: $RESPONSE"
+            sleep 30
+            EOF
+            chmod +x /tmp/certbot-hooks/auth.sh
+            sudo certbot certonly --manual --preferred-challenges dns \
+              --manual-auth-hook /tmp/certbot-hooks/auth.sh \
+              --non-interactive --agree-tos --register-unsafely-without-email \
+              -d "jkandauto.duckdns.org"
+            mkdir -p app/src/main/res/raw
+            sudo openssl pkcs12 -export \
+              -in "/etc/letsencrypt/live/jkandauto.duckdns.org/fullchain.pem" \
+              -inkey "/etc/letsencrypt/live/jkandauto.duckdns.org/privkey.pem" \
+              -out app/src/main/res/raw/server.p12 \
+              -passout pass:aa
+            sudo chmod 644 app/src/main/res/raw/server.p12
+          fi
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
