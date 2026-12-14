@@ -21,16 +21,11 @@ jobs:
       - name: Generate or Reuse SSL Cert for DuckDNS
         run: |
           if [ -f "app/src/main/res/raw/server.p12" ]; then
-            echo "Existing server.p12 found in repository. Skipping Let's Encrypt issuance to avoid rate limit."
+            echo "Existing server.p12 found. Skipping Let's Encrypt issuance."
           else
             sudo apt-get update && sudo apt-get install -y certbot openssl curl
             mkdir -p /tmp/certbot-hooks
-            cat << 'EOF' > /tmp/certbot-hooks/auth.sh
-            #!/bin/bash
-            RESPONSE=$(curl -s "https://www.duckdns.org/update?domains=jkandauto&token=d95ec943-f8cb-457e-b55a-2f0ecbaf1258&txt=${CERTBOT_VALIDATION}")
-            echo "DuckDNS TXT update response: $RESPONSE"
-            sleep 30
-            EOF
+            printf '#!/bin/bash\nRESPONSE=$(curl -s "https://www.duckdns.org/update?domains=jkandauto&token=d95ec943-f8cb-457e-b55a-2f0ecbaf1258&txt=${CERTBOT_VALIDATION}")\necho "DuckDNS TXT update response: $RESPONSE"\nsleep 30\n' > /tmp/certbot-hooks/auth.sh
             chmod +x /tmp/certbot-hooks/auth.sh
             sudo certbot certonly --manual --preferred-challenges dns \
               --manual-auth-hook /tmp/certbot-hooks/auth.sh \
