@@ -339,7 +339,7 @@ public class TransporterService extends Service {
         } catch (SecurityException se) {
             Log.w(TAG, "WirelessStartupActivity blocked by OS (exported=false). Trying root shell / Head Unit Server fallback...", se);
             if (Shell.getShell().isRoot()) {
-                Shell.Result res = Shell.su(
+                Shell.Result res = Shell.cmd(
                         "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
                         " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
                 ).exec();
