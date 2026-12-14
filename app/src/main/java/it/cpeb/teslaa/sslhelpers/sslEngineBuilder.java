@@ -28,25 +28,15 @@ import it.cpeb.teslaa.helpers.Log;
 
 public class sslEngineBuilder {
 
-    /**
-     * File name of the Android Auto head unit certificate (PKCS#12, certificate + private key).
-     * No certificate is bundled with the app: users must provide their own and place it in the
-     * app's external files folder, i.e. Android/data/it.cpeb.teslaa/files/aa_cert.p12
-     * See README.md for details.
-     */
     public static final String AA_CERT_FILE = "aa_cert.p12";
 
-    /** Password of the PKCS#12 file (use it with -passout when creating the file, see README). */
-    public static final String AA_CERT_PASSWORD = "webaa";
+    /** Password of the PKCS#12 file */
+    public static final String AA_CERT_PASSWORD = "aa";
 
     public static File getAACertFile(Context context) {
         return new File(context.getExternalFilesDir(null), AA_CERT_FILE);
     }
 
-    /**
-     * Builds the SSL engine for the Android Auto connection using the user-provided certificate.
-     * Throws a FileNotFoundException with a user-readable message if no certificate is installed.
-     */
     public static SSLEngine Builder(Context context) throws KeyStoreException, CertificateException, NoSuchAlgorithmException, IOException, UnrecoverableKeyException, KeyManagementException {
         File certFile = getAACertFile(context);
         if (!certFile.exists()) {
@@ -72,9 +62,7 @@ public class sslEngineBuilder {
         Log.d("SSL", "After enable protocol");
         createSSLEngine.setNeedClientAuth(true);
         return createSSLEngine;
-
     }
-
 
     public static SSLContext getSSlContext(InputStream openRawResource, String pass) throws KeyStoreException, CertificateException, IOException, NoSuchAlgorithmException, UnrecoverableKeyException, KeyManagementException {
         try (openRawResource) {
@@ -91,6 +79,4 @@ public class sslEngineBuilder {
             return instance3;
         }
     }
-
-
 }
