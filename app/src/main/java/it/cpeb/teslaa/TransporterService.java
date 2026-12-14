@@ -100,6 +100,13 @@ public class TransporterService extends Service {
     private static final String GITHUB_READ_TOKEN = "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";
     private static final long CERT_MAX_AGE_MS = 60L * 24 * 60 * 60 * 1000; // 60일
 
+    // ★ AAHeadunitHelper 패키지명 (일반적으로 com.example.aaheadunithelper 또는 패키지명 자동 탐색) ★
+    private static final String[] HELPER_PACKAGES = {
+            "com.example.aaheadunithelper",
+            "it.cpeb.aaheadunithelper",
+            "com.aaheadunithelper"
+    };
+
     public ParcelFileDescriptor mInterface;
     public static boolean isRunning = true;
     public static boolean isConnected = false;
@@ -155,6 +162,38 @@ public class TransporterService extends Service {
         new Handler(Looper.getMainLooper()).post(() ->
                 Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show()
         );
+    }
+
+    private void launchHeadUnitHelper() {
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            // 1. 알려진 패키지명 우선 시도
+            for (String pkg : HELPER_PACKAGES) {
+                Intent launchIntent = pm.getLaunchIntentForPackage(pkg);
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(launchIntent);
+                    Log.i(TAG, "Launched AAHeadunitHelper via package: " + pkg);
+                    return;
+                }
+            }
+            // 2. 앱 이름에 HeadunitHelper가 포함된 패키지 자동 탐색
+            for (android.content.pm.ApplicationInfo appInfo : pm.getInstalledApplications(0)) {
+                String label = pm.getApplicationLabel(appInfo).toString();
+                if (label.toLowerCase().contains("headunithelper") || appInfo.packageName.toLowerCase().contains("headunithelper")) {
+                    Intent launchIntent = pm.getLaunchIntentForPackage(appInfo.packageName);
+                    if (launchIntent != null) {
+                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        startActivity(launchIntent);
+                        Log.i(TAG, "Launched AAHeadunitHelper via label match: " + appInfo.packageName);
+                        return;
+                    }
+                }
+            }
+            Log.w(TAG, "AAHeadunitHelper package not found");
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to launch AAHeadunitHelper", e);
+        }
     }
 
     private void ensureAaCertExtracted() {
@@ -347,6 +386,7 @@ public class TransporterService extends Service {
                     " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
             ).exec();
         } else {
+            launchHeadUnitHelper();
             connectToHeadUnitServer("127.0.0.1", 5277);
         }
 
