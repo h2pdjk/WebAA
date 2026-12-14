@@ -300,3 +300,242 @@ public class TransporterService extends Service {
                     "am start -n " + PACKAGE_NAME_ANDROID_AUTO_WIRELESS + "/" + CLASS_NAME_ANDROID_AUTO_WIRELESS +
                     " --es PARAM_HOST_ADDRESS 127.0.0.1 --ei PARAM_SERVICE_PORT 5288"
             ).exec();
+        } else {
+            isHeadUnitServerMode = true;
+            connectToHeadUnitServer("127.0.0.1", 5277);
+        }
+
+        return START_STICKY;
+    }
+
+    public void updateNight(boolean night) {
+        isnightset = night;
+        SensorBatch.Builder sensordata = SensorBatch.newBuilder();
+        sensordata.addNightModeData(NightModeData.newBuilder().setNightMode(night).build());
+        AAMessage aaMessage = new AAMessage(SENORCHANNEL, FLAG_ALL, SensorMessageId.SENSOR_MESSAGE_BATCH_VALUE, sensordata);
+        EventBus.getDefault().post(aaMessage);
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (mInterface != null) {
+                mInterface.close();
+                mInterface = null;
+            }
+        } catch (Exception e) {
+        }
+        AAMessage aaMessage = new AAMessage(CONTROLCHANNEL, FLAG_ALL, ControlMessageType.MESSAGE_BYEBYE_REQUEST_VALUE, ByeByeRequest.newBuilder().setReason(ByeByeReason.USER_SELECTION));
+        EventBus.getDefault().post(aaMessage);
+
+        isRunning = false;
+        isConnected = false;
+
+        try {
+            surfaceSocket.stop();
+            mediaSocket.stop();
+            notificationSocket.stop();
+        } catch (Exception e) {
+        }
+
+        try {
+            webserver.stop();
+        } catch (Exception e) {
+        }
+
+        EventBus.getDefault().unregister(this);
+        if (stopTether)
+            startTether(this, false);
+        if (rootConnectivityConnector != null)
+            rootConnectivityConnector.stopService();
+
+        try {
+            AudioPlayer.destroyAll();
+        } catch (Exception e) {
+        }
+
+        try {
+            transportSocket.close();
+        } catch (Exception e) {
+        }
+        try {
+            server.close();
+        } catch (Exception e) {
+        }
+        try {
+            pollthread.interrupt();
+        } catch (Exception e) {
+        }
+
+        ((NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE)).cancelAll();
+        stopForeground(true);
+        super.onDestroy();
+    }
+
+    public void createChannel(String id, CharSequence name, String description) {
+        int importance = NotificationManager.IMPORTANCE_LOW;
+        NotificationChannel mChannel = new NotificationChannel(id, name, importance);
+        mChannel.setDescription(description);
+        mChannel.setShowBadge(false);
+        mChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        mNotificationManager.createNotificationChannel(mChannel);
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onMessage(Exit exit) throws IOException {
+        stopTether = false;
+        Intent intent = new Intent(getApplicationContext(), TransporterService.class);
+        PendingIntent pendingIntent = PendingIntent.getService(this, 1, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
+
+        AlarmManager alarmManager = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+        alarmManager.set(AlarmManager.RTC_WAKEUP, SystemClock.elapsedRealtime() + 5000, pendingIntent);
+        stopForeground(true);
+        stopSelf();
+    }
+
+    @Subscribe(threadMode = ThreadMode.POSTING)
+    public void onMessage(final AAMessage aaMessage) {
+        if (isConnected)
+            outThread.execute(() -> {
+                try {
+                    byte[] aux = aaMessage.getFormated(ssl);
+                    inoutstream.write(aux);
+                } catch (Exception e) {
+                    Log.e(TAG, "" + e.getMessage(), e);
+                }
+            });
+    }
+
+    public class LocalBinder extends Binder {
+        public TransporterService getService() {
+            return TransporterService.this;
+        }
+    }
+
+    private void connect(final String ip) {
+        new Thread(() -> {
+            try {
+                server = new ServerSocket(5288);
+                server.setReuseAddress(true);
+                transportSocket = server.accept();
+                connected();
+            } catch (IOException e) {
+                Messages.show(e.getMessage(), TransporterService.this);
+            }
+        }).start();
+    }
+
+    private void connectToHeadUnitServer(final String ip, final int port) {
+        new Thread(() -> {
+            int retries = 15;
+            while (isRunning && retries > 0) {
+                try {
+                    Socket sock = new Socket();
+                    sock.connect(new InetSocketAddress(ip, port), 1500);
+                    transportSocket = sock;
+                    showToast("1/3: 헤드유닛 서버(5277) 소켓 연결 성공!");
+                    connected();
+                    return;
+                } catch (IOException e) {
+                    retries--;
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException ie) {
+                        return;
+                    }
+                }
+            }
+            if (isRunning) {
+                showToast("AA 헤드유닛 서버 연결 실패: Android Auto 설정에서 '헤드 유닛 서버 시작'을 먼저 켜주세요.");
+            }
+        }).start();
+    }
+
+    private void connected() throws IOException {
+        transportSocket.setSoTimeout(10000);
+        transportSocket.setTcpNoDelay(true);
+        transportSocket.setKeepAlive(true);
+        transportSocket.setReuseAddress(true);
+        transportSocket.setTrafficClass(IPTOS_LOWDELAY);
+        inoutstream = new InOutStream(transportSocket.getInputStream(), transportSocket.getOutputStream());
+
+        pollthread = new Thread(new pollThread());
+        pollthread.start();
+    }
+
+    private void sendPingToPhone() {
+        PingRequest.Builder ping = PingRequest.newBuilder();
+        ping.setTimestamp(System.currentTimeMillis());
+        EventBus.getDefault().post(new AAMessage(CONTROLCHANNEL, FLAG_ALL, ControlMessageType.MESSAGE_PING_REQUEST_VALUE, ping));
+        final Handler handler = new Handler(getMainLooper());
+        handler.postDelayed(() -> {
+            if (isRunning) {
+                sendPingToPhone();
+            }
+        }, 2000);
+    }
+
+    class pollThread implements Runnable {
+        public void run() {
+            Looper.prepare();
+            try {
+                SSLEngine engine = sslEngineBuilder.Builder(getBaseContext());
+                if (isHeadUnitServerMode) {
+                    byte[] carHello = inoutstream.read(5000);
+                    showToast("2/3: 5277 Car Hello 수신 (" + (carHello != null ? carHello.length : 0) + " bytes)");
+                    inoutstream.write(new byte[]{0, 3, 0, 8, 0, 2, 0, 1, 0, 1, 0, 0}, 500);
+                    engine.setNeedClientAuth(false);
+                    ssl = new NioSSL(engine, inoutstream, false);
+                } else {
+                    inoutstream.write(new byte[]{0, 3, 0, 6, 0, 1, 0, 1, 0, 6}, 500);
+                    inoutstream.read(2000);
+                    ssl = new NioSSL(engine, inoutstream, true);
+                }
+
+                messageProcessor = new MessageProcessor(getBaseContext());
+                if (!isHeadUnitServerMode) {
+                    inoutstream.write(new byte[]{0, 3, 0, 4, 0, 4, 8, 0});
+                }
+                showToast("3/3: Android Auto TLS 핸드셰이크 완료!");
+            } catch (Exception e) {
+                e.printStackTrace();
+                try {
+                    transportSocket.close();
+                } catch (IOException ignored) {
+                }
+                showToast("AA 핸드셰이크 실패 [" + e.getClass().getSimpleName() + "]: " + e.getMessage());
+                return;
+            }
+            isConnected = true;
+
+            sendPingToPhone();
+            try {
+                while (isRunning) {
+                    inmessage = new AAMessage(inoutstream.read(), ssl);
+                    messageProcessor.process(inmessage);
+                }
+                byte[] cmd_buf = {0, 0x0f, 0x08, 1};
+                inoutstream.write(new AAMessage(CONTROLCHANNEL, FLAG_ALL, 0, cmd_buf).getFormated(ssl));
+            } catch (Exception e) {
+                Log.e(TAG, "Error reading: " + e.getMessage(), e);
+            } finally {
+                videoReady = false;
+                Intent intent = new Intent(TransporterService.this, MicActivity.class);
+                intent.setFlags(FLAG_ACTIVITY_NEW_TASK);
+                intent.setAction("it.cpeb.teslaa.STOP");
+                startActivity(intent);
+
+                stopSelf();
+                stopForeground(true);
+            }
+        }
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onMessage(String aaMessage) {
+        if (startNight.equals(aaMessage)) {
+            day = getResources().getString(R.string.daynight);
+            updateNight(!day.equalsIgnoreCase("day"));
+        }
+    }
+}
