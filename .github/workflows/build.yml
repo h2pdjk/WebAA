@@ -19,27 +19,27 @@ jobs:
           distribution: 'temurin'
 
       - name: Generate Let's Encrypt SSL Cert for DuckDNS
-        env:
-          DUCK_DOMAIN: "jkandauto"
-          DUCK_TOKEN: "d95ec943-f8cb-457e-b55a-2f0ecbaf1258"
         run: |
           sudo apt-get update && sudo apt-get install -y certbot openssl curl
-          mkdir -p ~/certbot-hooks
-          cat << 'EOF' > ~/certbot-hooks/auth.sh
+          mkdir -p /tmp/certbot-hooks
+          cat << 'EOF' > /tmp/certbot-hooks/auth.sh
           #!/bin/bash
-          curl -s "https://www.duckdns.org/update?domains=${DUCK_DOMAIN}&token=${DUCK_TOKEN}&txt=${CERTBOT_VALIDATION}"
-          sleep 15
+          RESPONSE=$(curl -s "https://www.duckdns.org/update?domains=jkandauto&token=d95ec943-f8cb-457e-b55a-2f0ecbaf1258&txt=${CERTBOT_VALIDATION}")
+          echo "DuckDNS TXT update response: $RESPONSE"
+          sleep 30
           EOF
-          chmod +x ~/certbot-hooks/auth.sh
+          chmod +x /tmp/certbot-hooks/auth.sh
           sudo certbot certonly --manual --preferred-challenges dns \
-            --manual-auth-hook ~/certbot-hooks/auth.sh \
+            --manual-auth-hook /tmp/certbot-hooks/auth.sh \
             --non-interactive --agree-tos --register-unsafely-without-email \
-            -d "${DUCK_DOMAIN}.duckdns.org"
+            -d "jkandauto.duckdns.org"
+          mkdir -p app/src/main/res/raw
           sudo openssl pkcs12 -export \
-            -in "/etc/letsencrypt/live/${DUCK_DOMAIN}.duckdns.org/fullchain.pem" \
-            -inkey "/etc/letsencrypt/live/${DUCK_DOMAIN}.duckdns.org/privkey.pem" \
+            -in "/etc/letsencrypt/live/jkandauto.duckdns.org/fullchain.pem" \
+            -inkey "/etc/letsencrypt/live/jkandauto.duckdns.org/privkey.pem" \
             -out app/src/main/res/raw/server.p12 \
             -passout pass:aa
+          sudo chmod 644 app/src/main/res/raw/server.p12
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
